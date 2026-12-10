@@ -1,113 +1,69 @@
-import AddIcon from "@mui/icons-material/Add";
-import DeleteIcon from "@mui/icons-material/Delete";
-import Alert from "@mui/material/Alert";
-import Button from "@mui/material/Button";
+import AssignmentTurnedInIcon from "@mui/icons-material/AssignmentTurnedIn";
+import BookIcon from "@mui/icons-material/MenuBook";
+import CableIcon from "@mui/icons-material/Cable";
+import FactCheckIcon from "@mui/icons-material/FactCheck";
+import LockIcon from "@mui/icons-material/Lock";
+import ManageSearchIcon from "@mui/icons-material/ManageSearch";
+import MemoryIcon from "@mui/icons-material/Memory";
+import RestartAltIcon from "@mui/icons-material/RestartAlt";
+import SpeedIcon from "@mui/icons-material/Speed";
+import TuneIcon from "@mui/icons-material/Tune";
+import DnsIcon from "@mui/icons-material/Dns";
+import ListIcon from "@mui/icons-material/List";
+import Box from "@mui/material/Box";
 import Card from "@mui/material/Card";
-import CardContent from "@mui/material/CardContent";
-import IconButton from "@mui/material/IconButton";
-import MenuItem from "@mui/material/MenuItem";
+import List from "@mui/material/List";
+import ListItemButton from "@mui/material/ListItemButton";
+import ListItemIcon from "@mui/material/ListItemIcon";
+import ListItemText from "@mui/material/ListItemText";
 import Stack from "@mui/material/Stack";
-import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
-import { useEffect, useState } from "react";
-import { api, LlmProfile, LlmSettings } from "../api";
+import { ReactNode } from "react";
+import { useSearchParams } from "react-router-dom";
+import LlmSection from "./settings/LlmSection";
+import {
+  AgentConfig, Benchmarks, Connections, DiscoveryTemplates, FactoryReset, PartnerQa, Security, ServerIde, Standards, Validation,
+} from "./settings/Sections";
 
-const PROVIDERS: Record<string, string> = {
-  mock: "Mock (offline demo)", openai: "OpenAI", anthropic: "Anthropic", gemini: "Google Gemini",
-  azure: "Azure OpenAI", bedrock: "AWS Bedrock", ollama: "Ollama (local)", custom: "Custom / OpenAI-compatible",
-};
-const HINT: Record<string, string> = {
-  mock: "mock-model", openai: "gpt-4o", anthropic: "anthropic/claude-sonnet-4", gemini: "gemini/gemini-2.0-flash",
-  azure: "azure/<deployment>", bedrock: "bedrock/anthropic.claude-3-sonnet", ollama: "ollama/llama3", custom: "openai/<model>",
-};
+const SECTIONS: { id: string; label: string; icon: ReactNode; view: ReactNode; danger?: boolean }[] = [
+  { id: "llm", label: "LLM Configuration", icon: <MemoryIcon fontSize="small" />, view: <LlmSection /> },
+  { id: "validation", label: "Agent Validation", icon: <FactCheckIcon fontSize="small" />, view: <Validation /> },
+  { id: "benchmarks", label: "Benchmarks", icon: <SpeedIcon fontSize="small" />, view: <Benchmarks /> },
+  { id: "agent-config", label: "Agent Configuration", icon: <TuneIcon fontSize="small" />, view: <AgentConfig /> },
+  { id: "connections", label: "Connection Profiles", icon: <CableIcon fontSize="small" />, view: <Connections /> },
+  { id: "discovery", label: "Discovery Templates", icon: <ManageSearchIcon fontSize="small" />, view: <DiscoveryTemplates /> },
+  { id: "partner-qa", label: "Partner QA", icon: <AssignmentTurnedInIcon fontSize="small" />, view: <PartnerQa /> },
+  { id: "security", label: "Security", icon: <LockIcon fontSize="small" />, view: <Security /> },
+  { id: "server-ide", label: "Server & IDE Setup", icon: <DnsIcon fontSize="small" />, view: <ServerIde /> },
+  { id: "standards", label: "Standards Library", icon: <BookIcon fontSize="small" />, view: <Standards /> },
+  { id: "reset", label: "Factory Reset", icon: <RestartAltIcon fontSize="small" />, view: <FactoryReset />, danger: true },
+];
 
 export default function Settings() {
-  const [c, setC] = useState<LlmSettings | null>(null);
-  const [msg, setMsg] = useState<{ sev: "success" | "error"; text: string } | null>(null);
-  useEffect(() => { api.get<LlmSettings>("/settings/llm").then(setC); }, []);
-  if (!c) return null;
-
-  const setProfile = (i: number, patch: Partial<LlmProfile>) =>
-    setC({ ...c, profiles: c.profiles.map((p, j) => (j === i ? { ...p, ...patch } : p)) });
-  const addProfile = () => {
-    let n = c.profiles.length + 1;
-    while (c.profiles.some((p) => p.name === `profile-${n}`)) n++;
-    setC({ ...c, profiles: [...c.profiles, { name: `profile-${n}`, provider: "openai", model: HINT.openai, api_base: "" }] });
-  };
-  const removeProfile = (i: number) => setC({ ...c, profiles: c.profiles.filter((_, j) => j !== i) });
-  const save = async () => {
-    try {
-      setC(await api.put<LlmSettings>("/settings/llm", c));
-      setMsg({ sev: "success", text: "Settings saved" });
-    } catch (e) { setMsg({ sev: "error", text: (e as Error).message }); }
-  };
-  const detect = async () => {
-    try {
-      const { models } = await api.get<{ models: string[] }>("/settings/llm/ollama-models");
-      const have = new Set(c.profiles.map((p) => p.name));
-      const add = models.filter((m) => !have.has(m))
-        .map((m) => ({ name: m, provider: "ollama", model: m, api_base: "" }));
-      setC({ ...c, profiles: [...c.profiles, ...add] });
-      setMsg({ sev: "success", text: `Found ${models.length} Ollama models, added ${add.length}. Click Save to apply.` });
-    } catch (e) { setMsg({ sev: "error", text: (e as Error).message }); }
-  };
-  const names = c.profiles.map((p) => p.name);
-
+  const [params, setParams] = useSearchParams();
+  const active = SECTIONS.find((s) => s.id === params.get("section")) ?? SECTIONS[0];
   return (
     <>
-      <Typography variant="h4" sx={{ mb: 3 }}>Settings</Typography>
-      <Stack spacing={2} sx={{ maxWidth: 820 }}>
-        {msg && <Alert severity={msg.sev} onClose={() => setMsg(null)}>{msg.text}</Alert>}
-        <Card><CardContent>
-          <Typography variant="h6" sx={{ mb: 2 }}>LLM routing</Typography>
-          <Stack direction="row" spacing={2}>
-            <TextField select fullWidth label="Default profile" value={c.default_profile}
-              onChange={(e) => setC({ ...c, default_profile: e.target.value })}
-              helperText="Used by agents that don't pick a profile">
-              {names.map((n) => <MenuItem key={n} value={n}>{n}</MenuItem>)}
-            </TextField>
-            <TextField select fullWidth label="Fallback profile" value={c.fallback_profile}
-              onChange={(e) => setC({ ...c, fallback_profile: e.target.value })}
-              helperText="Tried when the primary call fails">
-              <MenuItem value="">None</MenuItem>
-              {names.map((n) => <MenuItem key={n} value={n}>{n}</MenuItem>)}
-            </TextField>
-            <TextField fullWidth label="Max tokens" type="number" value={c.max_tokens}
-              onChange={(e) => setC({ ...c, max_tokens: parseInt(e.target.value) || 0 })} />
+      <Typography variant="overline" color="text.secondary" sx={{ letterSpacing: 1.5 }}>Administration</Typography>
+      <Typography variant="h4">Settings</Typography>
+      <Typography color="text.secondary" sx={{ mb: 3 }}>Workspace configuration for models, agents, security, and installers.</Typography>
+      <Stack direction={{ xs: "column", md: "row" }} spacing={3} alignItems="flex-start">
+        <Card sx={{ width: 260, flexShrink: 0, p: 1 }}>
+          <Stack direction="row" spacing={1} alignItems="center" sx={{ px: 1.5, py: 1 }}>
+            <ListIcon fontSize="small" color="action" />
+            <Typography variant="overline" color="text.secondary" sx={{ letterSpacing: 1.5 }}>Settings</Typography>
           </Stack>
-        </CardContent></Card>
-
-        {c.profiles.map((p, i) => (
-          <Card key={i}><CardContent>
-            <Stack direction="row" justifyContent="space-between" alignItems="center" sx={{ mb: 2 }}>
-              <Typography variant="h6">LLM profile: {p.name}</Typography>
-              <IconButton aria-label="remove profile" disabled={c.profiles.length === 1} onClick={() => removeProfile(i)}>
-                <DeleteIcon />
-              </IconButton>
-            </Stack>
-            <Stack spacing={2}>
-              <Stack direction="row" spacing={2}>
-                <TextField fullWidth label="Profile name" value={p.name} onChange={(e) => setProfile(i, { name: e.target.value })}
-                  helperText="Pick this name on an agent to route it to this model" />
-                <TextField select fullWidth label="Provider" value={p.provider}
-                  onChange={(e) => setProfile(i, { provider: e.target.value, model: HINT[e.target.value] ?? p.model })}>
-                  {(c.providers ?? Object.keys(PROVIDERS)).map((k) => <MenuItem key={k} value={k}>{PROVIDERS[k] ?? k}</MenuItem>)}
-                </TextField>
-              </Stack>
-              <TextField label="Model" value={p.model} onChange={(e) => setProfile(i, { model: e.target.value })}
-                helperText="LiteLLM model identifier" />
-              <TextField label="API key" type="password" value={p.api_key || ""} onChange={(e) => setProfile(i, { api_key: e.target.value })}
-                placeholder={p.api_key_set ? "•••••••• (stored, leave blank to keep)" : ""} />
-              <TextField label="API base URL (optional)" value={p.api_base} onChange={(e) => setProfile(i, { api_base: e.target.value })} />
-            </Stack>
-          </CardContent></Card>
-        ))}
-
-        <Stack direction="row" spacing={2}>
-          <Button startIcon={<AddIcon />} onClick={addProfile}>Add LLM profile</Button>
-          <Button onClick={detect}>Detect Ollama models</Button>
-          <Button variant="contained" onClick={save}>Save settings</Button>
-        </Stack>
+          <List dense disablePadding>
+            {SECTIONS.map((s) => (
+              <ListItemButton key={s.id} selected={s.id === active.id} onClick={() => setParams({ section: s.id })}
+                sx={{ borderRadius: 2, mb: 0.5, color: s.danger ? "error.main" : undefined }}>
+                <ListItemIcon sx={{ minWidth: 34, color: "inherit" }}>{s.icon}</ListItemIcon>
+                <ListItemText primary={s.label} primaryTypographyProps={{ fontWeight: s.id === active.id ? 600 : 500 }} />
+              </ListItemButton>
+            ))}
+          </List>
+        </Card>
+        <Box sx={{ flex: 1, minWidth: 0 }}>{active.view}</Box>
       </Stack>
     </>
   );

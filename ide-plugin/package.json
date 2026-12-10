@@ -1,0 +1,85 @@
+{
+  "name": "aidlc-platform",
+  "displayName": "AIDLC Platform",
+  "description": "Run all 8 AI-driven SDLC phases (Intake to DevOps & Reporting) from VS Code, with human approval gates.",
+  "version": "0.1.0",
+  "publisher": "aidlc",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["AI", "Other"],
+  "main": "./extension.js",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [{ "id": "aidlc", "title": "AIDLC", "icon": "media/aidlc.svg" }]
+    },
+    "views": {
+      "aidlc": [{ "id": "aidlcProjects", "name": "Projects & Phases" }]
+    },
+    "viewsWelcome": [
+      {
+        "view": "aidlcProjects",
+        "contents": "No AIDLC projects yet.\n[Create project](command:aidlc.createProject)\n[Open settings](command:workbench.action.openSettings?%22aidlc%22)"
+      }
+    ],
+    "commands": [
+      { "command": "aidlc.refresh", "title": "AIDLC: Refresh", "icon": "$(refresh)" },
+      { "command": "aidlc.sync", "title": "AIDLC: Sync Project with Web", "icon": "$(sync)" },
+      { "command": "aidlc.createProject", "title": "AIDLC: Create Project", "icon": "$(add)" },
+      { "command": "aidlc.runAll", "title": "AIDLC: Run All Phases", "icon": "$(run-all)" },
+      { "command": "aidlc.runPhase", "title": "AIDLC: Run Phase", "icon": "$(play)" },
+      { "command": "aidlc.rerunPhase", "title": "AIDLC: Re-run Phase with Feedback", "icon": "$(debug-restart)" },
+      { "command": "aidlc.approve", "title": "AIDLC: Approve Phase", "icon": "$(check)" },
+      { "command": "aidlc.reject", "title": "AIDLC: Reject Phase", "icon": "$(close)" },
+      { "command": "aidlc.openOutput", "title": "AIDLC: Open Phase Output" },
+      { "command": "aidlc.openArtifact", "title": "AIDLC: Open Discovery Artifact" },
+      { "command": "aidlc.uploadDocs", "title": "AIDLC: Upload Business Requirement Documents", "icon": "$(cloud-upload)" },
+      { "command": "aidlc.scan", "title": "AIDLC: Run Discovery Scan", "icon": "$(search)" },
+      { "command": "aidlc.deleteProject", "title": "AIDLC: Delete Project", "icon": "$(trash)" },
+      { "command": "aidlc.openWeb", "title": "AIDLC: Open Web UI", "icon": "$(globe)" }
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "aidlc.createProject", "when": "view == aidlcProjects", "group": "navigation@1" },
+        { "command": "aidlc.refresh", "when": "view == aidlcProjects", "group": "navigation@2" },
+        { "command": "aidlc.openWeb", "when": "view == aidlcProjects", "group": "navigation@3" }
+      ],
+      "view/item/context": [
+        { "command": "aidlc.runAll", "when": "viewItem =~ /^project\\.(greenfield|brownfield)/", "group": "inline@1" },
+        { "command": "aidlc.uploadDocs", "when": "viewItem =~ /^project/", "group": "inline@2" },
+        { "command": "aidlc.scan", "when": "viewItem =~ /^project\\.(discovery|brownfield)/", "group": "inline@3" },
+        { "command": "aidlc.sync", "when": "viewItem =~ /^project/", "group": "inline@4" },
+        { "command": "aidlc.deleteProject", "when": "viewItem =~ /^project/", "group": "9_danger" },
+        { "command": "aidlc.runPhase", "when": "viewItem =~ /^phase\\.(pending|rejected|failed)/", "group": "inline@1" },
+        { "command": "aidlc.approve", "when": "viewItem =~ /^phase\\.awaiting_approval/", "group": "inline@1" },
+        { "command": "aidlc.reject", "when": "viewItem =~ /^phase\\.awaiting_approval/", "group": "inline@2" },
+        { "command": "aidlc.rerunPhase", "when": "viewItem =~ /^phase\\.(awaiting_approval|approved|rejected|failed)/", "group": "1_run" }
+      ]
+    },
+    "configuration": {
+      "title": "AIDLC",
+      "properties": {
+        "aidlc.backendUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8001",
+          "description": "Base URL of the AIDLC Platform backend (uvicorn app.main:app --port 8001)."
+        },
+        "aidlc.webUrl": {
+          "type": "string",
+          "default": "http://localhost:5173",
+          "description": "URL of the AIDLC web UI."
+        },
+        "aidlc.saveOutputsToWorkspace": {
+          "type": "boolean",
+          "default": true,
+          "description": "Write each approved phase output to <workspace>/aidlc/<project>/<phase>.md so it stays in the IDE context."
+        },
+        "aidlc.autoRefreshSeconds": {
+          "type": "number",
+          "default": 0,
+          "description": "Refresh the tree every N seconds (0 = off). Useful when phases are also driven from the web UI."
+        }
+      }
+    }
+  }
+}
+

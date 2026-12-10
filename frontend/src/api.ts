@@ -26,10 +26,20 @@ export const api = {
 
 export interface Project {
   id: number; name: string; description: string; mode: string; source_path: string;
+  build_target: BuildTarget; origin: string; workspace_path: string; updated_at?: string;
   pipeline?: PhaseInfo[];
 }
-export interface PhaseInfo { phase: string; name: string; description: string; status: string; run_id: number | null }
-export interface Run { id: number; phase: string; status: string; output: string; feedback: string; model_used: string; agent_key: string }
+export type BuildTarget = "hybrid" | "web" | "ide";
+export const BUILD_TARGETS: { value: BuildTarget; label: string; help: string; short: string }[] = [
+  { value: "hybrid", label: "Plan here, build in your IDE (Recommended)", short: "Plan: web · Build: IDE",
+    help: "Intake to Planning run in the web. Development to DevOps & Reporting run in VS Code." },
+  { value: "web", label: "Plan and build here (web)", short: "Web only", help: "All 8 phases run in the web UI." },
+  { value: "ide", label: "Do everything in your IDE", short: "IDE only",
+    help: "All 8 phases run in VS Code. The web UI shows progress and lets you approve." },
+];
+export const IDE_LINK = (id: number) => `vscode://aidlc.aidlc-platform/project/${id}`;
+export interface PhaseInfo { phase: string; name: string; description: string; where: "web" | "ide"; status: string; run_id: number | null }
+export interface Run { id: number; phase: string; status: string; output: string; feedback: string; model_used: string; agent_key: string; meta?: any }
 export interface Agent {
   id: number; key: string; name: string; phase: string; role: string; system_prompt: string;
   model: string; temperature: number; skills: string[]; hitl_gate: boolean; enabled: boolean; version: number;

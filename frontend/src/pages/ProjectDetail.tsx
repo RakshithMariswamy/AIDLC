@@ -22,7 +22,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ForceGraph2D from "react-force-graph-2d";
 import ReactMarkdown from "react-markdown";
 import { useParams } from "react-router-dom";
-import { api, Artifact, Doc, PhaseInfo, Project, Run, uploadDocs } from "../api";
+import { api, Artifact, BUILD_TARGETS, Doc, IDE_LINK, PhaseInfo, Project, Run, uploadDocs } from "../api";
 import { modeColor } from "./Projects";
 
 const statusColor: Record<string, "default" | "warning" | "success" | "error" | "info"> = {
@@ -101,7 +101,7 @@ function Documents({ project }: { project: Project }) {
   const [err, setErr] = useState("");
   const picker = useRef<HTMLInputElement>(null);
   const load = useCallback(() => api.get<Doc[]>(`/projects/${project.id}/documents`).then(setDocs), [project.id]);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load, project.updated_at]);
   const add = async (files: File[]) => {
     setErr("");
     try { await uploadDocs(project.id, files); await load(); } catch (e) { setErr((e as Error).message); }
@@ -153,7 +153,10 @@ function Pipeline({ project, reload }: { project: Project; reload: () => void })
         <Stepper nonLinear activeStep={sel} alternativeLabel sx={{ minWidth: 900 }}>
           {phases.map((p, i) => (
             <Step key={p.phase} completed={p.status === "approved"}>
-              <StepButton onClick={() => setSel(i)} optional={<Chip size="small" label={p.status.replace("_", " ")} color={statusColor[p.status]} />}>
+              <StepButton onClick={() => setSel(i)} optional={<Stack direction="row" spacing={0.5} justifyContent="center">
+                <Chip size="small" label={p.status.replace("_", " ")} color={statusColor[p.status]} />
+                <Chip size="small" variant="outlined" label={p.where.toUpperCase()} />
+              </Stack>}>
                 {p.name}
               </StepButton>
             </Step>
@@ -164,10 +167,17 @@ function Pipeline({ project, reload }: { project: Project; reload: () => void })
         <Typography variant="h6">{cur.name}</Typography>
         <Typography color="text.secondary" sx={{ mb: 2 }}>{cur.description}</Typography>
         {err && <Alert severity="error" sx={{ mb: 2 }}>{err}</Alert>}
+        {cur.where !== "web" && (
+          <Alert severity="info" sx={{ mb: 2 }}
+            action={<Button color="inherit" size="small" href={IDE_LINK(project.id)}>Open in VS Code</Button>}>
+            This phase is built in your IDE ({project.build_target === "ide" ? "IDE-only project" : "plan in web, build in IDE"}).
+            Run it from the AIDLC plugin; progress and outputs sync back here automatically. You can still approve or reject here.
+          </Alert>
+        )}
         <Stack direction="row" spacing={1} sx={{ mb: 2 }}>
-          <Button variant="contained" disabled={busy}
+          <Button variant="contained" disabled={busy || cur.where !== "web"}
             startIcon={busy ? <CircularProgress size={16} color="inherit" /> : <PlayArrowIcon />}
-            onClick={() => act(() => api.post(`/projects/${project.id}/phases/${cur.phase}/run`, { feedback }))}>
+            onClick={() => act(() => api.post(`/projects/${project.id}/phases/${cur.phase}/run`, { feedback, client: "web" }))}>
             {run ? "Re-run phase" : "Run phase"}
           </Button>
           {run?.status === "awaiting_approval" && <>
@@ -184,7 +194,25 @@ function Pipeline({ project, reload }: { project: Project; reload: () => void })
             <Chip size="small" label={run.status.replace("_", " ")} color={statusColor[run.status]} />
             <Chip size="small" variant="outlined" label={`agent: ${run.agent_key}`} />
             <Chip size="small" variant="outlined" label={`model: ${run.model_used}`} />
+            {run.meta?.benchmark?.score != null && (
+              <Chip size="small" color={run.meta.benchmark.passed ? "success" : "warning"}
+                label={`benchmark ${run.meta.benchmark.score}/${run.meta.benchmark.target} (${run.meta.benchmark.attempts} repairs)`} />
+            )}
+            {run.meta?.partner_qa && (
+              <Chip size="small" color={run.meta.partner_qa.signed_off ? "success" : "warning"}
+                label={run.meta.partner_qa.signed_off ? `partner QA: ${run.meta.partner_qa.by}` : "partner QA pending"} />
+            )}
           </Stack>
+          {run.meta?.validation?.length > 0 && (
+            <Alert severity="warning" sx={{ mb: 1 }}>Validation: {run.meta.validation.join("; ")}</Alert>
+          )}
+          {run.meta?.human_review && <Alert severity="warning" sx={{ mb: 1 }}>{run.meta.human_review}</Alert>}
+          {run.meta?.partner_qa && !run.meta.partner_qa.signed_off && (
+            <Button size="small" sx={{ mb: 1 }} onClick={async () => {
+              const who = window.prompt("Partner reviewer name");
+              if (who) { await api.post(`/runs/${run.id}/partner-signoff`, { reviewer: who }); reload(); }
+            }}>Record partner QA sign-off</Button>
+          )}
           <Md text={run.output} />
         </> : <Alert severity="info">Not run yet. Previous phase must be approved first.</Alert>}
       </CardContent></Card>
@@ -196,15 +224,31 @@ export default function ProjectDetail() {
   const { id } = useParams();
   const [p, setP] = useState<Project | null>(null);
   const [tab, setTab] = useState(0);
+  const rev = useRef("");
   const load = useCallback(() => api.get<Project>(`/projects/${id}`).then(setP), [id]);
   useEffect(() => { load(); }, [load]);
+  // Live sync: pick up changes made from the IDE plugin (runs, approvals, documents).
+  useEffect(() => {
+    const t = setInterval(async () => {
+      try {
+        const s = await api.get<{ revision: string }>(`/projects/${id}/sync?since=${encodeURIComponent(rev.current)}`);
+        const first = !rev.current;
+        if (s.revision !== rev.current) { rev.current = s.revision; if (!first) load(); }
+      } catch { /* backend temporarily unreachable */ }
+    }, 4000);
+    return () => clearInterval(t);
+  }, [id, load]);
   if (!p) return <CircularProgress />;
   const showDisc = p.mode !== "greenfield";
+  const target = BUILD_TARGETS.find((t) => t.value === p.build_target);
   return (
     <>
       <Stack direction="row" spacing={2} alignItems="center" sx={{ mb: 1 }}>
         <Typography variant="h4">{p.name}</Typography>
         <Chip label={p.mode} color={modeColor[p.mode]} />
+        {p.mode !== "discovery" && target && <Chip variant="outlined" label={target.short} />}
+        {p.mode !== "discovery" && p.build_target !== "web" &&
+          <Button size="small" href={IDE_LINK(p.id)}>Open in VS Code</Button>}
       </Stack>
       <Typography color="text.secondary" sx={{ mb: 2 }}>{p.description}</Typography>
       {p.mode === "brownfield" ? (

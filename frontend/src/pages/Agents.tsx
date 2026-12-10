@@ -26,7 +26,7 @@ import Typography from "@mui/material/Typography";
 import { useEffect, useRef, useState } from "react";
 import { Agent, api, LlmProfile, LlmSettings, Skill } from "../api";
 
-const PHASES = ["discovery", "intake", "requirements", "architecture", "planning", "development", "review_security", "qa", "devops"];
+const PHASES = ["discovery", "orchestration", "intake", "requirements", "architecture", "planning", "development", "review_security", "qa", "devops"];
 const blank: Omit<Agent, "id" | "version"> = {
   key: "", name: "", phase: "intake", role: "", system_prompt: "", model: "", temperature: 0.2,
   skills: [], hitl_gate: true, enabled: true,
@@ -75,7 +75,10 @@ export default function Agents() {
           <input ref={file} type="file" accept=".json" hidden onChange={(e) => importPack(e.target.files?.[0])} />
           <Button startIcon={<UploadIcon />} onClick={() => file.current?.click()}>Import pack</Button>
           <Button startIcon={<DownloadIcon />} onClick={exportPack}>Export pack</Button>
-          <Button variant="contained" startIcon={<AddIcon />} onClick={() => setEdit({ ...blank })}>New agent</Button>
+          <Button variant="contained" startIcon={<AddIcon />} onClick={async () => {
+            const d = await api.get<{ default_temperature: number; default_hitl_gate: boolean }>("/settings/section/agent_config").catch(() => null);
+            setEdit({ ...blank, ...(d ? { temperature: d.default_temperature, hitl_gate: d.default_hitl_gate } : {}) });
+          }}>New agent</Button>
         </Stack>
       </Stack>
       {msg && <Alert sx={{ mb: 2 }} onClose={() => setMsg("")}>{msg}</Alert>}

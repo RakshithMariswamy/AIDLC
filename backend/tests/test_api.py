@@ -85,6 +85,28 @@ def test_business_documents_feed_agents():
         c.delete(f"/api/projects/{p['id']}")
 
 
+def test_build_target_enforcement_and_sync():
+    with TestClient(app) as c:
+        mk = lambda t: c.post("/api/projects", json={"name": t, "mode": "greenfield", "description": "x", "build_target": t}).json()  # noqa: E731
+        h, w, i = mk("hybrid"), mk("web"), mk("ide")
+        assert c.post("/api/projects", json={"name": "b", "mode": "greenfield", "build_target": "nope"}).status_code == 422
+        pipe = c.get(f"/api/projects/{h['id']}").json()["pipeline"]
+        assert [x["where"] for x in pipe] == ["web"] * 4 + ["ide"] * 4
+        # a phase can only run in its configured environment
+        assert c.post(f"/api/projects/{i['id']}/phases/intake/run", json={"client": "web"}).status_code == 400
+        assert c.post(f"/api/projects/{w['id']}/phases/intake/run", json={"client": "ide"}).status_code == 400
+        run = c.post(f"/api/projects/{h['id']}/phases/intake/run", json={"client": "web"}).json()
+        assert run["status"] == "awaiting_approval"
+        # sync: revision changes on every mutation and snapshots carry run output
+        s1 = c.get(f"/api/projects/{h['id']}/sync").json()
+        assert s1["changed"] and s1["runs"][0]["output"]
+        assert not c.get(f"/api/projects/{h['id']}/sync", params={"since": s1["revision"]}).json()["changed"]
+        c.post(f"/api/runs/{run['id']}/decision", json={"approve": True})  # approval is allowed from either client
+        s2 = c.get(f"/api/projects/{h['id']}/sync", params={"since": s1["revision"]}).json()
+        assert s2["changed"] and s2["revision"] != s1["revision"]
+        assert c.post(f"/api/projects/{h['id']}/workspace", json={"path": "C:/code/app"}).json()["workspace_path"] == "C:/code/app"
+
+
 def test_standard_agents_cover_all_phases():
     with TestClient(app) as c:
         agents = c.get("/api/agents").json()
@@ -93,3 +115,30 @@ def test_standard_agents_cover_all_phases():
         for ph in phases:
             a = [x for x in agents if x["phase"] == ph]
             assert a and a[0]["skills"], ph
+
+
+def test_settings_sections_behaviour():
+    with TestClient(app) as c:
+        assert "benchmarks" in c.get("/api/settings/sections").json()
+        b = c.put("/api/settings/section/benchmarks", json={"enabled": True, "target_score": 8}).json()
+        assert b["enabled"] and b["target_score"] == 8 and b["repair_attempts"] == 2
+        # connection tokens are masked on read and kept when blank
+        c.put("/api/settings/section/connections", json={"profiles": [{"name": "jira", "type": "jira", "token": "s3cret"}]})
+        c.put("/api/settings/section/connections", json={"profiles": [{"name": "jira", "type": "jira", "token": ""}]})
+        got = c.get("/api/settings/section/connections").json()["profiles"][0]
+        assert got["token_set"] is True and "token" not in got
+        # benchmark loop with an unscorable (mock) judge must still finish and record meta
+        c.put("/api/settings/section/security", json={"allowed_extensions": ["txt"]})
+        p = c.post("/api/projects", json={"name": "S", "mode": "greenfield", "description": "x"}).json()
+        import base64 as b64
+        bad = c.post(f"/api/projects/{p['id']}/documents", json={"filename": "a.exe", "content_base64": b64.b64encode(b"x").decode()})
+        assert bad.status_code == 415
+        c.put("/api/settings/section/security", json={"allowed_extensions": []})
+        run = c.post(f"/api/projects/{p['id']}/phases/intake/run", json={}).json()
+        assert run["status"] == "awaiting_approval" and "benchmark" in run["meta"]
+        c.put("/api/settings/section/validation", json={"min_chars": 100000, "on_fail": "reject"})
+        run = c.post(f"/api/projects/{p['id']}/phases/intake/run", json={}).json()
+        assert run["status"] == "rejected" and run["meta"]["validation"]
+        assert c.post("/api/settings/factory-reset", json={"scope": "settings"}).status_code == 400
+        assert c.post("/api/settings/factory-reset", json={"scope": "settings", "confirm": "RESET"}).status_code == 200
+        assert c.get("/api/settings/section/benchmarks").json()["enabled"] is False

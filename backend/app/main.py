@@ -1,21 +1,41 @@
 import base64
 from contextlib import asynccontextmanager
+from datetime import datetime
 from typing import Optional
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
-from . import discovery, documents, engine as wf, llm
+from . import config, discovery, documents, engine as wf, llm
 from .db import Base, SessionLocal, engine, get_db
 from .models import Agent, Artifact, Document, GraphEdge, GraphNode, PhaseRun, Project, Setting, Skill
 from .seed import PHASES, seed
 
 
+_NEW_PROJECT_COLUMNS = [  # existing databases predate build targets and were web-only
+    ("build_target", "VARCHAR(20) DEFAULT 'web'"), ("origin", "VARCHAR(10) DEFAULT 'web'"),
+    ("workspace_path", "VARCHAR(500) DEFAULT ''"), ("updated_at", "TIMESTAMP"),
+]
+
+
+def _migrate() -> None:
+    insp = inspect(engine)
+    with engine.begin() as conn:
+        cols = {c["name"] for c in insp.get_columns("projects")}
+        for name, ddl in _NEW_PROJECT_COLUMNS:
+            if name not in cols:
+                conn.execute(text(f"ALTER TABLE projects ADD COLUMN {name} {ddl}"))
+        if "meta" not in {c["name"] for c in insp.get_columns("phase_runs")}:
+            conn.execute(text("ALTER TABLE phase_runs ADD COLUMN meta JSON"))
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(engine)
+    _migrate()
     with SessionLocal() as db:
         seed(db)
         llm.bootstrap_ollama(db)
@@ -31,6 +51,9 @@ class ProjectIn(BaseModel):
     description: str = ""
     mode: str  # discovery | greenfield | brownfield
     source_path: str = ""
+    build_target: str = "hybrid"  # hybrid | web | ide
+    origin: str = "web"  # web | ide
+    workspace_path: str = ""
 
 
 class AgentIn(BaseModel):
@@ -67,6 +90,11 @@ class Decision(BaseModel):
 
 class RunIn(BaseModel):
     feedback: str = ""
+    client: str = ""  # web | ide: the caller's environment; blank skips the build-target check
+
+
+class WorkspaceIn(BaseModel):
+    path: str
 
 
 def _row(o, exclude=()):
@@ -151,6 +179,86 @@ def put_llm(body: dict, db: Session = Depends(get_db)):
     return get_llm(db)
 
 
+# ---- Settings sections (benchmarks, validation, security, ...) ----
+@app.get("/api/settings/sections")
+def settings_sections():
+    return config.SECTION_LABELS
+
+
+@app.get("/api/settings/section/{name}")
+def get_section(name: str, db: Session = Depends(get_db)):
+    if name not in config.DEFAULTS:
+        raise HTTPException(404, "Unknown settings section")
+    return config.public(name, config.get(db, name))
+
+
+@app.put("/api/settings/section/{name}")
+def put_section(name: str, body: dict, db: Session = Depends(get_db)):
+    if name not in config.DEFAULTS:
+        raise HTTPException(404, "Unknown settings section")
+    return config.public(name, config.put(db, name, body))
+
+
+class TestConn(BaseModel):
+    base_url: str
+
+
+@app.post("/api/settings/connections/test")
+def test_connection(body: TestConn):
+    import httpx
+    try:
+        r = httpx.get(body.base_url, timeout=8, follow_redirects=True)
+        return {"ok": r.status_code < 500, "status": r.status_code}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+@app.get("/api/ide/plugin")
+def ide_plugin():
+    from pathlib import Path
+    from fastapi.responses import FileResponse
+    files = sorted((Path(__file__).resolve().parents[2] / "ide-plugin").glob("*.vsix"))
+    if not files:
+        raise HTTPException(404, "Plugin package not built. Run 'npx @vscode/vsce package' in ide-plugin.")
+    return FileResponse(files[-1], filename=files[-1].name, media_type="application/octet-stream")
+
+
+class FactoryReset(BaseModel):
+    scope: str = "settings"  # settings | everything
+    confirm: str = ""
+
+
+@app.post("/api/settings/factory-reset")
+def factory_reset(body: FactoryReset, db: Session = Depends(get_db)):
+    if body.confirm != "RESET":
+        raise HTTPException(400, "Type RESET to confirm")
+    if body.scope not in ("settings", "everything"):
+        raise HTTPException(422, "scope must be 'settings' or 'everything'")
+    db.query(Setting).delete()
+    if body.scope == "everything":
+        for model in (GraphEdge, GraphNode, Artifact, Document, PhaseRun, Project, Agent, Skill):
+            db.query(model).delete()
+    db.commit()
+    seed(db)
+    llm.bootstrap_ollama(db)
+    return {"reset": body.scope}
+
+
+class SignOff(BaseModel):
+    reviewer: str
+    note: str = ""
+
+
+@app.post("/api/runs/{rid}/partner-signoff")
+def partner_signoff(rid: int, body: SignOff, db: Session = Depends(get_db)):
+    run = db.get(PhaseRun, rid)
+    if not run:
+        raise HTTPException(404, "Run not found")
+    try:
+        return _row(wf.partner_signoff(db, run, body.reviewer, body.note))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
 # ---- Projects ----
 @app.get("/api/projects")
 def list_projects(db: Session = Depends(get_db)):
@@ -161,7 +269,9 @@ def list_projects(db: Session = Depends(get_db)):
 def create_project(body: ProjectIn, db: Session = Depends(get_db)):
     if body.mode not in ("discovery", "greenfield", "brownfield"):
         raise HTTPException(422, "Invalid mode")
-    p = Project(**body.model_dump())
+    if body.build_target not in wf.BUILD_TARGETS or body.origin not in ("web", "ide"):
+        raise HTTPException(422, "Invalid build target or origin")
+    p = Project(**body.model_dump(), updated_at=datetime.utcnow())
     db.add(p)
     db.commit()
     return _row(p)
@@ -201,12 +311,16 @@ def upload_document(pid: int, body: DocumentIn, db: Session = Depends(get_db)):
         raw = base64.b64decode(body.content_base64, validate=False)
     except Exception:
         raise HTTPException(422, "Invalid file content")
-    if len(raw) > documents.MAX_BYTES:
-        raise HTTPException(413, "File too large (max 20 MB)")
+    sec = config.get(db, "security")
+    if len(raw) > min(documents.MAX_BYTES, int(sec["max_upload_mb"]) * 1024 * 1024):
+        raise HTTPException(413, f"File too large (max {sec['max_upload_mb']} MB)")
+    exts = [e.lower().lstrip(".") for e in sec["allowed_extensions"] if e]
+    if exts and body.filename.rsplit(".", 1)[-1].lower() not in exts:
+        raise HTTPException(415, f"File type not allowed. Allowed: {', '.join(exts)}")
     d = Document(project_id=pid, filename=body.filename[:300], size=len(raw),
                  text=documents.extract_text(body.filename, raw))
     db.add(d)
-    db.commit()
+    wf.touch(db, _project(db, pid))
     return _doc(d)
 
 
@@ -215,7 +329,38 @@ def delete_document(pid: int, did: int, db: Session = Depends(get_db)):
     d = db.get(Document, did)
     if d and d.project_id == pid:
         db.delete(d)
-        db.commit()
+        wf.touch(db, _project(db, pid))
+
+
+# ---- Web <-> IDE sync ----
+def _revision(p: Project) -> str:
+    return (p.updated_at or p.created_at).isoformat()
+
+
+@app.get("/api/projects/{pid}/sync")
+def sync(pid: int, since: str = "", db: Session = Depends(get_db)):
+    """Snapshot of everything a client needs. Pass the last seen revision to poll cheaply."""
+    p = _project(db, pid)
+    rev = _revision(p)
+    if since == rev:
+        return {"revision": rev, "changed": False}
+    pipe = wf.pipeline(db, p) if p.mode != "discovery" else []
+    runs = {r.id: r for r in (wf.latest_run(db, pid, i["phase"]) for i in pipe) if r}
+    return {
+        "revision": rev, "changed": True, "project": _row(p), "pipeline": pipe,
+        "runs": [_row(r) for r in runs.values()],
+        "documents": [_doc(d) for d in db.query(Document).filter_by(project_id=pid)],
+        "artifacts": [_row(a) for a in db.query(Artifact).filter_by(project_id=pid)],
+    }
+
+
+@app.post("/api/projects/{pid}/workspace")
+def bind_workspace(pid: int, body: WorkspaceIn, db: Session = Depends(get_db)):
+    """Record which IDE folder this project is built in."""
+    p = _project(db, pid)
+    p.workspace_path = body.path
+    wf.touch(db, p)
+    return _row(p)
 
 
 # ---- Workflow ----
@@ -231,7 +376,7 @@ def run_phase(pid: int, phase: str, body: RunIn = RunIn(), db: Session = Depends
     if p.mode == "discovery":
         raise HTTPException(400, "Discovery projects have no SDLC pipeline")
     try:
-        return _row(wf.run_phase(db, p, phase, body.feedback))
+        return _row(wf.run_phase(db, p, phase, body.feedback, body.client))
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -255,6 +400,7 @@ def scan(pid: int, db: Session = Depends(get_db)):
         stats = discovery.scan(db, p)
         artifacts = discovery.generate_artifacts(db, p)
         neo4j = discovery.sync_neo4j(db, pid)
+        wf.touch(db, p)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:

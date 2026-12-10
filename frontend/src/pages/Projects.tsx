@@ -9,6 +9,11 @@ import CardActionArea from "@mui/material/CardActionArea";
 import CardContent from "@mui/material/CardContent";
 import Chip from "@mui/material/Chip";
 import Dialog from "@mui/material/Dialog";
+import FormControl from "@mui/material/FormControl";
+import FormControlLabel from "@mui/material/FormControlLabel";
+import FormLabel from "@mui/material/FormLabel";
+import Radio from "@mui/material/Radio";
+import RadioGroup from "@mui/material/RadioGroup";
 import DialogActions from "@mui/material/DialogActions";
 import DialogContent from "@mui/material/DialogContent";
 import DialogTitle from "@mui/material/DialogTitle";
@@ -20,7 +25,7 @@ import TextField from "@mui/material/TextField";
 import Typography from "@mui/material/Typography";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { api, Project, uploadDocs } from "../api";
+import { api, BUILD_TARGETS, Project, uploadDocs } from "../api";
 
 export const modeColor: Record<string, "info" | "success" | "warning"> = {
   discovery: "info", greenfield: "success", brownfield: "warning",
@@ -29,7 +34,7 @@ export const modeColor: Record<string, "info" | "success" | "warning"> = {
 export default function Projects() {
   const [items, setItems] = useState<Project[]>([]);
   const [params, setParams] = useSearchParams();
-  const [form, setForm] = useState({ name: "", description: "", mode: "greenfield", source_path: "" });
+  const [form, setForm] = useState({ name: "", description: "", mode: "greenfield", source_path: "", build_target: "hybrid" });
   const [err, setErr] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
@@ -48,13 +53,13 @@ export default function Projects() {
   const create = async () => {
     setBusy(true); setErr("");
     try {
-      const p = await api.post<Project>("/projects", form);
+      const p = await api.post<Project>("/projects", { ...form, origin: "web" });
       let started = false;
       if (greenfield) {
         try {
           await uploadDocs(p.id, files);
-          // the business requirement agent kicks off the pipeline with the uploaded documents
-          await api.post(`/projects/${p.id}/phases/intake/run`, {});
+          // the business requirement agent kicks off the pipeline when the first phase runs in the web
+          if (form.build_target !== "ide") await api.post(`/projects/${p.id}/phases/intake/run`, { client: "web" });
         } catch (e) {
           setErr(`Project created, but: ${(e as Error).message}`);
         }
@@ -83,6 +88,10 @@ export default function Projects() {
                 <Typography variant="h6">{p.name}</Typography>
                 <Chip size="small" label={p.mode} color={modeColor[p.mode]} />
               </Stack>
+              {p.mode !== "discovery" && (
+                <Chip size="small" variant="outlined" sx={{ mt: 1 }}
+                  label={BUILD_TARGETS.find((t) => t.value === p.build_target)?.short ?? p.build_target} />
+              )}
               <Typography color="text.secondary" sx={{ mt: 1 }} noWrap>{p.description || "No description"}</Typography>
             </CardContent></CardActionArea>
               <Box sx={{ px: 1, pb: 1, textAlign: "right" }}>
@@ -106,6 +115,17 @@ export default function Projects() {
               <MenuItem value="brownfield">Brownfield (modify existing system)</MenuItem>
             </TextField>
             <TextField label="Name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            {form.mode !== "discovery" && (
+              <FormControl>
+                <FormLabel>Where should this project be built?</FormLabel>
+                <RadioGroup value={form.build_target} onChange={(e) => setForm({ ...form, build_target: e.target.value })}>
+                  {BUILD_TARGETS.map((t) => (
+                    <FormControlLabel key={t.value} value={t.value} control={<Radio />}
+                      label={<><b>{t.label}</b><Typography variant="caption" display="block" color="text.secondary">{t.help}</Typography></>} />
+                  ))}
+                </RadioGroup>
+              </FormControl>
+            )}
             {greenfield && (
               <Box sx={{ border: 1, borderColor: "divider", borderRadius: 1, p: 2 }}>
                 <Typography variant="subtitle2">Business requirement documents</Typography>

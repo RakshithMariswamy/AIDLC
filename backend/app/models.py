@@ -17,7 +17,12 @@ class Project(Base):
     description: Mapped[str] = mapped_column(Text, default="")
     mode: Mapped[str] = mapped_column(String(20))  # discovery | greenfield | brownfield
     source_path: Mapped[str] = mapped_column(String(500), default="")
+    # where phases run: hybrid = plan in web, build in IDE | web = everything in web | ide = everything in IDE
+    build_target: Mapped[str] = mapped_column(String(20), default="hybrid")
+    origin: Mapped[str] = mapped_column(String(10), default="web")  # client that created the project
+    workspace_path: Mapped[str] = mapped_column(String(500), default="")  # IDE folder bound to this project
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now)  # bumped on every change; used as the sync revision
 
 
 class Skill(Base):
@@ -63,6 +68,7 @@ class PhaseRun(Base):
     output: Mapped[str] = mapped_column(Text, default="")
     feedback: Mapped[str] = mapped_column(Text, default="")
     model_used: Mapped[str] = mapped_column(String(200), default="")
+    meta: Mapped[dict] = mapped_column(JSON, default=dict)  # benchmark score, validation issues, QA sign-off
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
 

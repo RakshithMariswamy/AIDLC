@@ -139,9 +139,10 @@ def _call(profile: dict, model: str, max_tokens: int, system: str, user: str, te
     return litellm.completion(**kwargs).choices[0].message.content or ""
 
 
-def complete(db: Session, system: str, user: str, model: str = "", temperature: float = 0.2):
+def complete(db: Session, system: str, user: str, model: str = "", temperature: float = 0.2, extra_tokens_pct: int = 0):
     """Returns (text, model_used). Falls back to the fallback profile on error."""
     cfg = get_llm_settings(db)
+    cfg["max_tokens"] = int(cfg["max_tokens"] * (100 + extra_tokens_pct) / 100)
     ref = model or cfg["default_profile"]
     profile, m = resolve(cfg, ref)
     try:
